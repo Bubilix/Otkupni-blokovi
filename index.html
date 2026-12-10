@@ -115,6 +115,17 @@ table.rows tfoot td{font-weight:600;background:var(--sunk);border-bottom:0;paddi
 .vlink{font:inherit;background:none;border:0;padding:0;color:var(--fg);cursor:pointer;text-align:left;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 .vlink:hover{text-decoration-color:var(--accent)}
 .store{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.dlg{border:1px solid var(--line);border-radius:14px;padding:0;max-width:560px;width:calc(100% - 32px);background:var(--surface);color:var(--fg);box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.dlg::backdrop{background:rgba(20,20,20,.45)}
+.dlg form{padding:20px 22px;display:flex;flex-direction:column;gap:12px}
+.dlg h3{margin:0;font-size:18px}
+.dlg p{margin:0;line-height:1.45}
+.dlg .opt{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.dlg .opt:hover{border-color:var(--accent)}
+.dlg .opt+.opt{margin-top:8px}
+.dlg .opt b{display:block;font-size:15px;margin-bottom:2px}
+.dlg .opt span{font-size:13px;color:var(--muted)}
+.dlg-btns{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .store .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block}
 .store.err .dot{background:var(--warn)} .store.err{color:var(--warn)}
 .gate{display:flex;justify-content:center;padding-block:40px}
@@ -284,7 +295,7 @@ table.pd tr.on td{background:var(--accent-soft)}
       <h1>Otkupni blokovi Mrkvica</h1>
       <p class="sub">OPG Balažić → Mrkvica d.o.o. · unos blokova i izrada obrasca prema sheetu Mr.Otk.Bl.26 (B13:I42) · <span id="ver"></span></p>
     </div>
-    <div class="store" id="store-status" hidden><span class="dot"></span><span id="st-txt"></span><button class="btn sm" id="st-change">Promijeni mapu</button></div>
+    <div class="store" id="store-status" hidden><span class="dot"></span><span id="st-txt"></span><button class="btn sm" id="st-change">Promijeni / premjesti mapu</button><button class="btn sm" id="st-dl">Preuzmi kopiju podataka</button></div>
   </header>
   <div class="msg err" id="osnova-bar" hidden style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>Cjenik i podaci kupca/prodavatelja nisu učitani. Učitajte datoteku <b>mrkvica-osnova.json</b> (samo jednom, zatim se čuva u vašim podacima).</span><button class="btn sm" id="osnova-btn">Učitaj osnovne podatke</button></div>
   <div class="gate" id="gate">
@@ -1428,7 +1439,7 @@ $('kpr-imp').onclick=kprImport;$('kpr-imp2').onclick=kprImport;
 /* ---------- lokalna datoteka ---------- */
 const FILE='mrkvica-otkupni-blokovi.json',BKDIR='Sigurnosne kopije',KEEP=60;
 let dirH=null,chain=Promise.resolve(),lastSaved=null,backupDay=null;
-const APP_VERSION='1.19.3',APP_DATE='01.12.2026.',SCHEMA=1;
+const APP_VERSION='1.20.0',APP_DATE='01.12.2026.',SCHEMA=1;
 let store={verzija:SCHEMA,blokovi:{},cjenik:{}};
 let readOnly=false;
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('mrkvica-otkup',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -1584,7 +1595,51 @@ async function pickDir(){
 }
 $('g-pick').onclick=pickDir;
 $('ver').textContent=`verzija ${APP_VERSION} (${APP_DATE})`;
-$('st-change').onclick=()=>{if(dirty()){showMsg('err','Prvo spremite ili odbacite izmjene.');return}pickDir()};
+/* dijalog s izborom; vraća vrijednost kliknutog gumba ili '' */
+function ask(naslov,html,gumbi){return new Promise(res=>{const d=$('dlg');$('dlg-h').textContent=naslov;$('dlg-b').innerHTML=html;
+  $('dlg-btns').innerHTML=gumbi.map(([v,l,cls])=>`<button class="btn ${cls||''}" value="${v}">${l}</button>`).join('');
+  d.querySelectorAll('[data-val]').forEach(b=>b.onclick=e=>{e.preventDefault();d.close(b.dataset.val)});
+  d.onclose=()=>res(d.returnValue||'');d.returnValue='';d.showModal()})}
+const tsNow=()=>{const n=new Date(),z=x=>String(x).padStart(2,'0');return `${n.getFullYear()}-${z(n.getMonth()+1)}-${z(n.getDate())}_${z(n.getHours())}${z(n.getMinutes())}`};
+async function readData(h){try{return await (await (await h.getFileHandle(FILE)).getFile()).text()}catch(e){if(e&&e.name==='NotFoundError')return null;throw e}}
+function opisPod(txt){try{const d=JSON.parse(txt);const n=Object.keys(d.blokovi||{}).length;const s=d.spremljeno?new Date(d.spremljeno).toLocaleString('hr-HR'):'—';return `${n} blokova, zadnje spremljeno ${esc(s)}`}catch(e){return 'datoteka nije ispravna'}}
+/* otvaranje mape: ako u njoj nema podataka, pitaj prije stvaranja nove prazne baze */
+async function pickDir(){
+  let h;try{h=await window.showDirectoryPicker({id:'mrkvica-podaci',mode:'readwrite',startIn:'documents'})}
+  catch(e){if(e&&e.name!=='AbortError'){$('gate').hidden=false;gErr('Mapu nije moguće otvoriti: '+(e.message||e))}return}
+  try{
+    const txt=await readData(h);
+    if(!txt&&dirH){const a=await ask('U ovoj mapi nema podataka',`<p>U mapi <b>${esc(h.name)}</b> nema datoteke <code>${FILE}</code>.</p><p>Ako ste podatke htjeli prenijeti ovdje, odaberite <b>Premjesti podatke ovamo</b>. Za potpuno novu, praznu bazu odaberite <b>Nova prazna baza</b>.</p>`,[['','Odustani'],['move','Premjesti podatke ovamo','primary'],['new','Nova prazna baza']]);
+      if(a==='move')return moveTo(h);if(a!=='new')return}
+    else if(!txt&&!dirH){const a=await ask('Nova baza podataka',`<p>U mapi <b>${esc(h.name)}</b> još nema podataka. Aplikacija će ovdje napraviti novu datoteku <code>${FILE}</code>.</p><p>Ako vaši podaci već postoje na drugom mjestu (npr. kopija s drugog računala), prvo tu datoteku kopirajte u ovu mapu pa je ponovno odaberite.</p>`,[['','Odustani'],['ok','Napravi novu bazu','primary']]);if(a!=='ok')return}
+    await connect(h);showMsg('ok',`Podaci se sada čitaju iz mape „${h.name}“${txt?' ('+opisPod(txt)+')':''}.`);
+  }catch(e){gErr('Mapu nije moguće otvoriti: '+(e.message||e))}
+}
+/* premještanje: kopira trenutne podatke i sigurnosne kopije u novu mapu i prelazi na nju */
+async function moveTo(h){
+  try{
+    const old=await readData(h);
+    if(old){const a=await ask('U novoj mapi već postoje podaci',`<p>U mapi <b>${esc(h.name)}</b> već postoji baza (${opisPod(old)}).</p><p>Ako je zamijenite trenutnim podacima (${Object.keys(store.blokovi||{}).length} blokova), postojeća će se prvo spremiti u podmapu „${BKDIR}“.</p>`,[['','Odustani'],['open','Otvori postojeće podatke'],['over','Zamijeni trenutnim podacima','primary']]);
+      if(a==='open'){await connect(h);showMsg('ok',`Podaci se sada čitaju iz mape „${h.name}“.`);return}if(a!=='over')return;
+      const bd=await h.getDirectoryHandle(BKDIR,{create:true});await writeFile(bd,`prije-premjestanja-${tsNow()}.json`,old)}
+    await writeFile(h,FILE,JSON.stringify(store,null,1));
+    let nk=0;try{const src=await dirH.getDirectoryHandle(BKDIR);const dst=await h.getDirectoryHandle(BKDIR,{create:true});
+      for await(const [n,fh] of src.entries()){if(fh.kind!=='file')continue;try{await dst.getFileHandle(n);continue}catch(e){}await writeFile(dst,n,await (await fh.getFile()).text());nk++}}catch(e){}
+    const staro=dirH.name;await connect(h);
+    showMsg('ok',`Podaci su premješteni iz „${staro}“ u „${h.name}“ (i ${nk} sigurnosnih kopija). Stara mapa nije dirana: kad provjerite da je sve u redu, možete je obrisati.`);
+  }catch(e){showMsg('err','Premještanje nije uspjelo: '+(e.message||e)+'. Podaci su ostali u staroj mapi.')}
+}
+async function pickMoveTo(){let h;try{h=await window.showDirectoryPicker({id:'mrkvica-podaci-novo',mode:'readwrite',startIn:'documents'})}catch(e){return}
+  if(dirH&&await h.isSameEntry(dirH)){showMsg('err','To je ista mapa u kojoj su podaci već sada.');return}await moveTo(h)}
+$('st-change').onclick=async()=>{if(dirty()){showMsg('err','Prvo spremite ili odbacite izmjene.');return}
+  const a=await ask('Mapa s podacima',`<p>Podaci se sada spremaju u mapu <b>${esc(dirH?dirH.name:'—')}</b> (${Object.keys(store.blokovi||{}).length} blokova).</p>
+    <button class="opt" data-val="move"><b>Premjesti podatke u novu mapu</b><span>Aplikacija sama kopira bazu i sigurnosne kopije u mapu koju odaberete (npr. OneDrive ili USB) i nastavlja raditi s njom.</span></button>
+    <button class="opt" data-val="open"><b>Otvori podatke iz druge mape</b><span>Za mapu u koju ste sami kopirali datoteku ${FILE}, npr. s drugog računala.</span></button>
+    <button class="opt" data-val="dl"><b>Preuzmi kopiju podataka</b><span>Spremi datoteku u Preuzimanja, za prijenos na drugo računalo ili kao rezervu.</span></button>`,[['','Zatvori']]);
+  if(a==='move')pickMoveTo();else if(a==='open')pickDir();else if(a==='dl')downloadData()};
+function downloadData(){const b=new Blob([JSON.stringify(store,null,1)],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=`mrkvica-otkupni-blokovi-kopija-${tsNow()}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);
+  showMsg('ok',`Kopija podataka je spremljena u Preuzimanja. Na drugom računalu preimenujte je u ${FILE}, stavite u mapu s podacima i odaberite tu mapu.`)}
+$('st-dl').onclick=downloadData;
 (async()=>{
   if(!('showDirectoryPicker' in window)){gateText('Ovaj preglednik ne može spremati podatke u datoteku. Otvorite aplikaciju u Microsoft Edgeu ili Google Chromeu na računalu.');$('g-pick').hidden=true;return}
   const h=await kvGet('dir');
@@ -1623,6 +1678,7 @@ $('imp-input').onchange=async e=>{
 window.addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue=''}});
 </script>
 
+<dialog id="dlg" class="dlg"><form method="dialog"><h3 id="dlg-h"></h3><div id="dlg-b"></div><div class="dlg-btns" id="dlg-btns"></div></form></dialog>
 <script>if(location.protocol==='https:'&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});</script>
 </body>
 </html>
